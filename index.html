@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Harbor 3D Map - Fixed</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#dce5e8;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#14242d}
+#map{position:absolute;inset:0;background:#dce5e8}
+.top{position:absolute;z-index:5;top:calc(env(safe-area-inset-top) + 10px);left:10px;right:10px;display:flex;gap:7px;align-items:center;pointer-events:none}
+.brand,.search,.tools button,.bottom{background:rgba(255,255,255,.94);border:1px solid rgba(30,60,75,.15);box-shadow:0 4px 18px #17304018;backdrop-filter:blur(12px)}
+.brand{padding:9px 10px;border-radius:12px;white-space:nowrap}.brand b{display:block;font-size:12px;letter-spacing:1.6px}.brand small{font-size:8px;letter-spacing:1px;color:#71838b}
+.search{height:42px;flex:1;min-width:0;border-radius:12px;display:flex;align-items:center;padding:0 8px;pointer-events:auto}
+.search input{border:0;outline:0;background:transparent;width:100%;min-width:0;font-size:13px;color:#172c37}
+.search button{border:0;background:#203d4b;color:white;border-radius:8px;padding:7px 9px;font-size:12px}
+.tools{position:absolute;z-index:5;right:11px;top:calc(env(safe-area-inset-top) + 64px);display:flex;flex-direction:column;gap:7px}
+.tools button{width:41px;height:41px;border-radius:12px;font-size:17px;color:#203b49}
+.bottom{position:absolute;z-index:5;left:11px;right:11px;bottom:calc(env(safe-area-inset-bottom) + 10px);border-radius:14px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bottom strong{font-size:12px}.bottom span{font-size:10px;color:#6e818a}
+#status{position:absolute;z-index:7;left:50%;top:calc(env(safe-area-inset-top) + 62px);transform:translateX(-50%);background:#183746ed;color:#fff;padding:8px 12px;border-radius:20px;font-size:11px;white-space:nowrap;display:none;max-width:90%;text-align:center}
+#status.show{display:block}
+#maperror{position:absolute;z-index:4;left:50%;top:50%;transform:translate(-50%,-50%);width:min(88%,340px);padding:16px;background:#fff;border-radius:14px;box-shadow:0 5px 24px #0002;text-align:center;font-size:13px;line-height:1.55;display:none}
+#maperror button{margin-top:10px;border:0;background:#1d5668;color:white;padding:9px 14px;border-radius:9px}
+.maplibregl-ctrl-bottom-right{bottom:75px!important;right:5px!important}.maplibregl-ctrl-bottom-left{bottom:75px!important;left:5px!important}
+.maplibregl-ctrl-group{border-radius:10px!important;overflow:hidden}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="top">
+ <div class="brand"><b>HARBOR MAP</b><small>3D WORLD EXPLORER</small></div>
+ <form class="search" id="searchForm"><input id="place" placeholder="搜索城市或地点"><button type="submit">搜索</button></form>
+</div>
+<div class="tools">
+ <button id="tilt">3D</button><button id="north">N</button><button id="plus">＋</button><button id="minus">－</button><button id="home">⌂</button>
+</div>
+<div id="status"></div>
+<div id="maperror">地图暂时没有加载出来。请检查网络，或点击重试。<br><button id="retry">重新加载地图</button></div>
+<div class="bottom"><div><strong id="placeName">北京 · 中国</strong><br><span>拖动浏览 · 双指缩放 · 双指旋转</span></div><span id="zoomText">缩放 11</span></div>
+<script>
+(function loadMapLibre(){
+ const urls=[
+  'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js',
+  'https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js'
+ ];
+ let i=0;
+ function next(){
+  if(i>=urls.length){document.getElementById('maperror').style.display='block';return}
+  const s=document.createElement('script');s.src=urls[i++];s.onload=init;s.onerror=next;document.head.appendChild(s);
+ }
+ next();
+ function init(){
+  const status=document.getElementById('status'),error=document.getElementById('maperror');
+  const say=t=>{status.textContent=t;status.classList.add('show');clearTimeout(window._st);window._st=setTimeout(()=>status.classList.remove('show'),2600)};
+  const start={center:[116.397,39.908],zoom:11.5,pitch:55,bearing:-15};
+  const fallback={
+   version:8,
+   sources:{osm:{type:'raster',tiles:['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],tileSize:256,attribution:'© OpenStreetMap contributors'}},
+   layers:[{id:'osm',type:'raster',source:'osm',minzoom:0,maxzoom:19}]
+  };
+  let usingFallback=false, map;
+  function addBuildings(){
+   try{
+    const sources=map.getStyle().sources||{};
+    const vector=Object.keys(sources).find(k=>sources[k].type==='vector');
+    if(!vector)return;
+    const sourceLayerCandidates=['building','buildings'];
+    const layers=map.getStyle().layers||[];
+    const label=layers.find(l=>l.type==='symbol'&&l.layout&&l.layout['text-field']);
+    map.addLayer({id:'harbor-3d-buildings',type:'fill-extrusion',source:vector,'source-layer':sourceLayerCandidates[0],minzoom:13,
+     paint:{
+      'fill-extrusion-color':['interpolate',['linear'],['coalesce',['get','render_height'],['get','height'],0],0,'#cbd5d8',35,'#a5b8bf',100,'#718e9b'],
+      'fill-extrusion-height':['interpolate',['linear'],['zoom'],13,0,15,['coalesce',['get','render_height'],['get','height'],8]],
+      'fill-extrusion-base':['coalesce',['get','render_min_height'],['get','min_height'],0],
+      'fill-extrusion-opacity':.9
+     }},label?label.id:undefined);
+    map.setPaintProperty('harbor-3d-buildings','fill-extrusion-vertical-gradient',true);
+   }catch(e){console.warn('3D buildings unavailable',e)}
+  }
+  function startMap(style){
+   map=new maplibregl.Map({container:'map',style,center:start.center,zoom:start.zoom,pitch:start.pitch,bearing:start.bearing,maxPitch:75,attributionControl:true,renderWorldCopies:false});
+   map.addControl(new maplibregl.NavigationControl({showCompass:false,showZoom:false,visualizePitch:true}),'bottom-right');
+   map.addControl(new maplibregl.ScaleControl({maxWidth:85,unit:'metric'}),'bottom-left');
+   let fallbackStarted=false;
+   const fallbackTimer=setTimeout(()=>{
+    if(!map || !map.isStyleLoaded() && !fallbackStarted){
+     fallbackStarted=true;usingFallback=true;say('主地图服务响应较慢，正在切换备用地图…');
+     try{map.setStyle(fallback)}catch(e){error.style.display='block'}
+    }
+   },9000);
+   map.on('load',()=>{
+    clearTimeout(fallbackTimer);error.style.display='none';
+    if(!usingFallback)addBuildings();
+    say(usingFallback?'备用道路地图已加载':'3D 地图已加载');
+    setTimeout(()=>map.resize(),150);
+   });
+   map.on('error',e=>{
+    console.warn('Map error',e&&e.error||e);
+    if(!usingFallback && !fallbackStarted){
+     // Keep trying the primary style; timeout below switches if it never completes.
+    }
+   });
+   map.on('move',()=>{document.getElementById('zoomText').textContent='缩放 '+map.getZoom().toFixed(1)});
+   map.on('click',e=>{
+    const fs=map.queryRenderedFeatures(e.point);
+    const f=fs.find(x=>x.properties&&(x.properties.name_zh||x.properties.name||x.properties.name_en));
+    if(f){const p=f.properties;document.getElementById('placeName').textContent=p.name_zh||p.name||p.name_en}
+   });
+  }
+  function boot(){error.style.display='none';usingFallback=false;startMap('https://tiles.openfreemap.org/styles/liberty')}
+  document.getElementById('retry').onclick=()=>{if(map){map.remove();map=null}boot()};
+  document.getElementById('tilt').onclick=()=>{if(!map)return;const p=map.getPitch()>20?0:60;map.easeTo({pitch:p,duration:600});document.getElementById('tilt').textContent=p?'2D':'3D'};
+  document.getElementById('north').onclick=()=>map&&map.easeTo({bearing:0,duration:500});
+  document.getElementById('plus').onclick=()=>map&&map.zoomIn();
+  document.getElementById('minus').onclick=()=>map&&map.zoomOut();
+  document.getElementById('home').onclick=()=>{if(map)map.flyTo({...start,duration:1000});document.getElementById('placeName').textContent='北京 · 中国'};
+  document.getElementById('searchForm').addEventListener('submit',async e=>{
+   e.preventDefault();const q=document.getElementById('place').value.trim();if(!q)return;say('正在搜索地点…');
+   try{const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q='+encodeURIComponent(q),{headers:{'Accept-Language':'zh-CN'}});
+    const a=await r.json();if(!a.length){say('没有找到该地点');return}
+    const d=a[0];map.flyTo({center:[+d.lon,+d.lat],zoom:15,pitch:60,bearing:-15,duration:1300});document.getElementById('placeName').textContent=d.name||q;say('已定位 '+(d.name||q));
+   }catch(e){say('地点搜索暂时不可用')}
+  });
+  boot();
+ }
+})();
+</script>
+</body>
+</html>
